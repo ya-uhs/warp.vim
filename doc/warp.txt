@@ -1,0 +1,111 @@
+*warp.txt*  Edit the filesystem like a Vim buffer
+
+Author:  shu
+License: MIT
+
+==============================================================================
+INTRODUCTION                                                            *warp*
+
+warp.vim shows a directory as an editable buffer.  Ordinary Vim editing -
+|yy|, |p|, |dd|, |cw|, blockwise-visual |CTRL-V|, |:s|, |u| - expresses file
+operations, and |:w| applies them to the real filesystem.
+
+Nothing touches the disk until you write the buffer.
+
+==============================================================================
+MAPPINGS                                                       *warp-mappings*
+
+Global (normal buffers):
+
+    -               Open the directory of the current file, cursor on the
+                    file.  Mapped only if - is unmapped; see |g:warp_map_dash|
+                    and |<Plug>(warp-up)|.
+
+In a warp buffer:
+
+    -               Go to the parent directory, cursor on the directory you
+                    came from.
+    <CR>            Open the file (in the current window) or enter the
+                    directory under the cursor.
+    g.              Toggle showing hidden (dot) files.    *warp-g.*
+    :w              Apply the buffer's changes to the filesystem after
+                    showing the planned operations.       *warp-write*
+    :e!             Discard unsaved edits and re-read the directory.
+
+==============================================================================
+COMMANDS                                                       *warp-commands*
+
+                                                                       *:Warp*
+:Warp [{dir}]       Open {dir} (default: current working directory) as a
+                    warp buffer.
+
+==============================================================================
+EDITING OPERATIONS                                            *warp-operations*
+
+rename              Edit a name (|cw|, ...) and |:w|.
+bulk rename         :%s/pat/rep/ or blockwise-visual edits, then |:w|.
+copy                |yy| a line, |p| it in another directory's buffer, |:w|.
+move                |dd| a line, |p| it in another directory's buffer, |:w|.
+                    Executed as a single move: the source line must still be
+                    unsaved (or recorded as a pending move) in the source
+                    directory's buffer.  Saving the |dd| side first does not
+                    delete a pasted entry; the paste side's save completes
+                    the move.                                    *warp-move*
+duplicate           |yy||p| in the same buffer, change the name, |:w|.
+delete              |dd| the line, |:w|.
+create file         Add a line "name.ext", |:w|.
+create directory    Add a line "name/", |:w|.
+undo                Normal |u| / |CTRL-R| before |:w|.
+
+After a rename or move, loaded buffers on the old path (including files
+under a renamed directory) are retargeted to the new path, so |:w| in them
+cannot resurrect the old name.  Buffers with unsaved changes are left
+alone with a warning.                                      *warp-retarget*
+
+Each listed entry carries a concealed id prefix ("/001 ") which survives any
+text edit, so warp always knows whether a changed line is a rename, a copy or
+a new entry - :%s over many lines is a true bulk rename.
+
+==============================================================================
+SAFETY                                                            *warp-safety*
+
+On |:w| the planned operations (delete / rename / copy / create) are listed
+and confirmed before anything runs.  Additionally:
+
+- Existing files are never overwritten; conflicting operations fail with an
+  error and the rest continue.
+- Duplicate names in one buffer abort the save; nothing is applied.
+- A non-empty directory is only deleted after an explicit extra
+  confirmation; this prompt is never skipped.
+- Swapping two names in one save works (two-phase rename).
+
+==============================================================================
+OPTIONS                                                          *warp-options*
+
+                                                          *g:warp_show_hidden*
+g:warp_show_hidden  (default 0)
+                    Show dotfiles by default.  |warp-g.| toggles the
+                    setting per buffer at any time.
+
+                                                               *g:warp_hijack*
+g:warp_hijack       (default 1)
+                    Open directories (":e dir", "vim dir") as warp buffers
+                    instead of netrw.  Set to 0 to leave netrw alone.
+
+                                                             *g:warp_map_dash*
+g:warp_map_dash     (default 1)
+                    Map - globally to |<Plug>(warp-up)| when - is unmapped.
+
+                                                              *<Plug>(warp-up)*
+<Plug>(warp-up)     Open the current file's directory / go to the parent.
+                    Map your own key: >
+                        nmap <Leader>- <Plug>(warp-up)
+<
+                                                              *g:warp_confirm*
+g:warp_confirm      (default 1)
+                    When 0, skip the operation-list confirmation on |:w|
+                    (for scripting/tests).  The recursive-delete
+                    confirmation is always asked regardless.
+
+==============================================================================
+vim:tw=78:ts=8:noet:ft=help:norl:

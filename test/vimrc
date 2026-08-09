@@ -1,0 +1,7 @@
+set nocompatible
+set runtimepath^=~/dev/warp_vim
+filetype plugin on
+set hidden
+set noswapfile
+set shortmess+=A
+let g:warp_confirm = 0

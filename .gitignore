@@ -1,0 +1,6 @@
+# generated
+doc/tags
+test/results.txt
+
+# local tooling
+.claude/
