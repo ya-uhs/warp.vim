@@ -28,6 +28,9 @@ In a warp buffer:
     <CR>            Open the file (in the current window) or enter the
                     directory under the cursor.
     g.              Toggle showing hidden (dot) files.    *warp-g.*
+    gR              Toggle between the normal and the flat view
+                    (|warp-flat|), keeping the cursor on the entry.
+                                                          *warp-gR*
     :w              Apply the buffer's changes to the filesystem after
                     showing the planned operations.       *warp-write*
     :e!             Discard unsaved edits and re-read the directory.
@@ -38,6 +41,7 @@ COMMANDS                                                       *warp-commands*
                                                                        *:Warp*
 :Warp [{dir}]       Open {dir} (default: current working directory) as a
                     warp buffer.
+:Warp! [{dir}]      Open {dir} in the flat view (|warp-flat|).
 
 ==============================================================================
 EDITING OPERATIONS                                            *warp-operations*
@@ -66,6 +70,33 @@ Each listed entry carries a concealed id prefix ("/001 ") which survives any
 text edit, so warp always knows whether a changed line is a rename, a copy or
 a new entry - :%s over many lines is a true bulk rename.
 
+Each listed entry has a concealed id prefix, so "^" in a |:s| pattern does
+not match the visible start of the name.  Leave the pattern unanchored
+(":%s#tb/#sim/#") or start after the id: >
+    :%s/\v^\/\d+ \zstb\//sim\//
+<
+==============================================================================
+FLAT VIEW                                                         *warp-flat*
+
+":Warp! {dir}" (or |warp-gR| in a warp buffer) lists every file below
+{dir} as a path relative to it, one per line: >
+    top.sv
+    core/alu.sv
+    tb/tb_alu.sv
+<
+A directory's own files come before its subdirectories.  Directories are
+shown as lines ("dir/") only when they are empty; symlinked directories are
+shown as entries and not followed.
+
+Editing a path is a rename or a move, so operations across directories are
+plain text edits: ":%s#tb/#sim/#" moves every file from tb/ to sim/.  Missing
+parent directories are created on |:w|, and directories that this save
+emptied (everything in them moved, renamed or deleted away) are removed.
+The root directory itself is never removed.
+
+- and <CR> stay in the flat view.  A name containing "/" is an error in the
+normal view.
+
 ==============================================================================
 SAFETY                                                            *warp-safety*
 
@@ -81,6 +112,11 @@ and confirmed before anything runs.  Additionally:
 
 ==============================================================================
 OPTIONS                                                          *warp-options*
+
+                                                          *g:warp_flat_limit*
+g:warp_flat_limit   (default 2000)
+                    Maximum number of entries listed in the flat view.
+                    Entries beyond it are not listed and are never touched.
 
                                                           *g:warp_show_hidden*
 g:warp_show_hidden  (default 0)

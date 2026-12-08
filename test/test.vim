@@ -225,6 +225,122 @@ write
 call assert_true(filereadable(s:root . '/b/x_tb_b.sv'), 'move completed from b')
 call assert_false(filereadable(s:root . '/a/x_tb_b.sv'), 'source gone after move')
 
+" ---- 22. flat view: :Warp! lists files as relative paths
+let s:r = tempname()
+call mkdir(s:r . '/core', 'p')
+call mkdir(s:r . '/tb', 'p')
+call mkdir(s:r . '/empty', 'p')
+call mkdir(s:r . '/.hidden', 'p')
+for s:f in ['top.sv', 'core/alu.sv', 'core/reg.sv', 'tb/tb_alu.sv', 'tb/tb_reg.sv', '.hidden/x.sv']
+  call writefile(['content of ' . s:f], s:r . '/' . s:f)
+endfor
+execute 'Warp!' fnameescape(s:r)
+call assert_true(bufname('%') =~# '\*\*$', 'flat bufname ends with **')
+call assert_equal(1, b:warp_recursive, 'flat flag')
+call assert_equal(s:r, b:warp_dir, 'flat root')
+call assert_equal(['../', 'top.sv', 'core/alu.sv', 'core/reg.sv', 'empty/',
+      \ 'tb/tb_alu.sv', 'tb/tb_reg.sv'], s:visible(getline(1, '$')), 'flat listing')
+
+" ---- 23. flat view: :%s moves across directories, emptied dir is removed
+%s#tb/#sim/#
+write
+call assert_true(filereadable(s:r . '/sim/tb_alu.sv'), 'moved to sim/')
+call assert_true(filereadable(s:r . '/sim/tb_reg.sv'), 'moved to sim/ (2)')
+call assert_false(isdirectory(s:r . '/tb'), 'emptied tb/ removed')
+call assert_equal(['content of tb/tb_alu.sv'], readfile(s:r . '/sim/tb_alu.sv'), 'content kept')
+call assert_true(isdirectory(s:r . '/empty'), 'untouched empty dir kept')
+
+" ---- 24. flat view: rename into a new subdirectory, create with parents
+call assert_true(s:goto('top.sv') > 0)
+call setline('.', substitute(getline('.'), 'top\.sv', 'rtl/top.sv', ''))
+call append(line('$'), 'new/deep/x.sv')
+call append(line('$'), 'new/d2/')
+write
+call assert_true(filereadable(s:r . '/rtl/top.sv'), 'renamed into rtl/')
+call assert_false(filereadable(s:r . '/top.sv'), 'old top.sv gone')
+call assert_true(filereadable(s:r . '/new/deep/x.sv'), 'created with parents')
+call assert_true(isdirectory(s:r . '/new/d2'), 'dir created with parents')
+call assert_true(isdirectory(s:r), 'root never pruned')
+
+" ---- 25. flat view: delete one file keeps the non-empty directory
+call assert_true(s:goto('core/reg.sv') > 0)
+normal! dd
+write
+call assert_false(filereadable(s:r . '/core/reg.sv'), 'core/reg.sv deleted')
+call assert_true(filereadable(s:r . '/core/alu.sv'), 'core/alu.sv kept')
+
+" ---- 26. flat view: '..' paths are refused and nothing is applied
+call assert_true(s:goto('core/alu.sv') > 0)
+call setline('.', substitute(getline('.'), 'core/alu\.sv', '../escape.sv', ''))
+silent! write
+call assert_true(&modified, 'invalid path leaves buffer unsaved')
+call assert_true(filereadable(s:r . '/core/alu.sv'), 'nothing applied')
+edit!
+
+" ---- 27. normal view: a path with / is refused
+execute 'Warp' fnameescape(s:r . '/core')
+call assert_equal(0, b:warp_recursive, 'normal flag')
+call assert_true(s:goto('alu.sv') > 0)
+call setline('.', substitute(getline('.'), 'alu\.sv', 'x/alu.sv', ''))
+silent! write
+call assert_true(&modified, 'slash refused in normal view')
+edit!
+
+" ---- 28. gR toggles views, keeping the cursor on the entry
+execute 'Warp!' fnameescape(s:r)
+call assert_true(s:goto('sim/tb_alu.sv') > 0)
+normal gR
+call assert_equal(0, b:warp_recursive, 'toggled to normal')
+call assert_equal(s:r, b:warp_dir, 'same root after toggle')
+call assert_equal('sim/', s:visible([getline('.')])[0], 'cursor on sim/')
+normal gR
+call assert_equal(1, b:warp_recursive, 'toggled back to flat')
+call assert_equal('sim/tb_alu.sv', s:visible([getline('.')])[0], 'cursor on sim/ entry')
+
+" ---- 29. flat view: <CR> opens the file, - comes back to the flat view
+call warp#enter()
+call assert_equal(s:r . '/sim/tb_alu.sv', expand('%:p'), 'enter opens nested file')
+execute 'Warp!' fnameescape(s:r)
+call assert_true(s:goto('sim/tb_alu.sv') > 0)
+
+" ---- 30. dd in a normal buffer, p into the flat view under a new path = move
+execute 'Warp' fnameescape(s:r . '/core')
+call assert_true(s:goto('alu.sv') > 0)
+normal! dd
+execute 'Warp!' fnameescape(s:r)
+normal! G
+normal! p
+call setline('.', substitute(getline('.'), 'alu\.sv$', 'rtl/alu.sv', ''))
+write
+call assert_true(filereadable(s:r . '/rtl/alu.sv'), 'moved via flat paste')
+call assert_false(filereadable(s:r . '/core/alu.sv'), 'source gone')
+execute 'Warp' fnameescape(s:r . '/core')
+write
+call assert_false(&modified, 'source buffer clean after move')
+
+" ---- 31. yy in the flat view, p in a normal buffer = copy
+execute 'Warp!' fnameescape(s:r)
+call assert_true(s:goto('rtl/alu.sv') > 0)
+normal! yy
+execute 'Warp' fnameescape(s:r . '/sim')
+normal! p
+call setline('.', substitute(getline('.'), ' .*$', ' alu_copy.sv', ''))
+write
+call assert_true(filereadable(s:r . '/sim/alu_copy.sv'), 'copied from flat yank')
+call assert_true(filereadable(s:r . '/rtl/alu.sv'), 'copy source kept')
+
+" ---- 32. a line yanked before an earlier :w pastes as a copy, not a rename
+call assert_true(s:goto('alu_copy.sv') > 0)
+normal! yy
+call append(line('$'), 'touch.txt')
+write
+normal! G
+normal! p
+call setline('.', substitute(getline('.'), 'alu_copy\.sv', 'alu_copy2.sv', ''))
+write
+call assert_true(filereadable(s:r . '/sim/alu_copy2.sv'), 'stale yank copies')
+call assert_true(filereadable(s:r . '/sim/alu_copy.sv'), 'stale yank keeps source')
+
 " ---- report
 if empty(v:errors)
   call writefile(['OK'], s:results)

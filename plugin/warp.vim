@@ -7,7 +7,8 @@ if exists('g:loaded_warp') || &compatible
 endif
 let g:loaded_warp = 1
 
-command! -nargs=? -complete=dir Warp call warp#open(empty(<q-args>) ? getcwd() : <q-args>)
+command! -bang -nargs=? -complete=dir Warp
+      \ call warp#open(empty(<q-args>) ? getcwd() : <q-args>, '', <bang>0)
 
 nnoremap <silent> <Plug>(warp-up) :<C-u>call warp#open_parent()<CR>
 if get(g:, 'warp_map_dash', 1) && maparg('-', 'n') ==# '' && !hasmapto('<Plug>(warp-up)', 'n')

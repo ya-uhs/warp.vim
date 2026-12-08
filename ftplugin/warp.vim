@@ -10,6 +10,7 @@ call warp#setup_window()
 nnoremap <buffer> <silent> <CR> :<C-u>call warp#enter()<CR>
 nnoremap <buffer> <silent> - :<C-u>call warp#open_parent()<CR>
 nnoremap <buffer> <silent> g. :<C-u>call warp#toggle_hidden()<CR>
+nnoremap <buffer> <silent> gR :<C-u>call warp#toggle_recursive()<CR>
 
 augroup warpBuffer
   autocmd! * <buffer>
@@ -22,4 +23,5 @@ let b:undo_ftplugin = 'setlocal conceallevel< concealcursor< wrap<'
       \ . ' | silent! nunmap <buffer> <CR>'
       \ . ' | silent! nunmap <buffer> -'
       \ . ' | silent! nunmap <buffer> g.'
+      \ . ' | silent! nunmap <buffer> gR'
       \ . ' | autocmd! warpBuffer * <buffer>'

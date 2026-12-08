@@ -35,12 +35,36 @@ function! s:join(dir, name) abort
   return (a:dir ==# '/' ? '/' : a:dir . '/') . a:name
 endfunction
 
-function! s:bufname(dir) abort
+" Recursive (flat) buffers get a trailing '**': warp:///path/to/dir/**
+function! s:bufname(dir, ...) abort
   return 'warp://' . (a:dir ==# '/' ? '/' : a:dir . '/')
+        \ . (a:0 && a:1 ? '**' : '')
+endfunction
+
+function! s:name_is_recursive(name) abort
+  return a:name =~# '\*\*$'
 endfunction
 
 function! s:dir_from_bufname(name) abort
-  return s:norm(substitute(a:name, '^warp://', '', ''))
+  return s:norm(substitute(substitute(a:name, '^warp://', '', ''), '\*\*$', '', ''))
+endfunction
+
+" Path of {path} relative to {root}, or '' when it is not under {root}.
+function! s:relpath(root, path) abort
+  let pre = a:root ==# '/' ? '/' : a:root . '/'
+  return stridx(a:path, pre) == 0 ? strpart(a:path, len(pre)) : ''
+endfunction
+
+function! s:mkparent(path) abort
+  let p = s:parent(a:path)
+  if isdirectory(p)
+    return 1
+  endif
+  try
+    call mkdir(p, 'p')
+  catch
+  endtry
+  return isdirectory(p)
 endfunction
 
 function! s:confirm(msg, default) abort
@@ -73,13 +97,18 @@ endfunction
 
 " ------------------------------------------------------------- navigation
 
+" warp#open({dir} [, {focus} [, {recursive}]])
+" {recursive} defaults to the current warp buffer's mode when called from
+" one (so - and <CR> stay in the flat view), otherwise 0.
 function! warp#open(dir, ...) abort
   let dir = s:norm(a:dir)
   if !isdirectory(dir)
     call s:error('not a directory: ' . dir)
     return
   endif
-  let target = s:bufname(dir)
+  let recursive = a:0 >= 2 ? a:2
+        \ : (&filetype ==# 'warp' && get(b:, 'warp_recursive', 0))
+  let target = s:bufname(dir, recursive)
   if bufname('%') ==# target
     if !&modified
       call warp#refresh()
@@ -130,9 +159,13 @@ function! warp#enter() abort
 endfunction
 
 function! s:focus(name) abort
-  let pat = '\V\^\%(/\d\+ \)\=' . escape(a:name, '\') . '/\=\$'
+  let pre = '\V\^\%(/\d\+ \)\=' . escape(a:name, '\')
   call cursor(1, 1)
-  let lnum = search(pat, 'cW')
+  let lnum = search(pre . '/\=\$', 'cW')
+  if lnum == 0 && get(b:, 'warp_recursive', 0)
+    " Flat view lists a directory's contents, not the directory itself.
+    let lnum = search(pre . '/', 'cW')
+  endif
   if lnum > 0
     call warp#guard_cursor()
   endif
@@ -152,6 +185,7 @@ endfunction
 function! warp#read(name) abort
   let dir = s:dir_from_bufname(a:name)
   let b:warp_dir = dir
+  let b:warp_recursive = s:name_is_recursive(a:name)
   setlocal buftype=acwrite bufhidden=hide noswapfile nobuflisted noundofile
   call s:render(dir)
   setlocal filetype=warp
@@ -204,6 +238,16 @@ endfunction
 
 function! s:list(dir) abort
   let show_hidden = get(b:, 'warp_show_hidden', get(g:, 'warp_show_hidden', 0))
+  if get(b:, 'warp_recursive', 0)
+    let out = []
+    let s:list_truncated = 0
+    call s:walk(a:dir, '', show_hidden, out)
+    if s:list_truncated
+      call s:error('flat view truncated at ' . len(out)
+            \ . ' entries (g:warp_flat_limit); unlisted files are left alone')
+    endif
+    return out
+  endif
   let out = []
   for name in s:names(a:dir)
     if !show_hidden && name =~# '^\.'
@@ -212,6 +256,67 @@ function! s:list(dir) abort
     call add(out, {'name': name, 'isdir': isdirectory(s:join(a:dir, name))})
   endfor
   return sort(out, function('s:cmp'))
+endfunction
+
+" Flat recursive listing: every file as a path relative to the root, a
+" directory's own files before its subdirectories.  Directories appear as
+" lines ("dir/") only when empty, or when they are symlinks (not followed).
+function! s:walk(abs, rel, show_hidden, out) abort
+  let limit = get(g:, 'warp_flat_limit', 2000)
+  let files = []
+  let dirs = []
+  for name in s:names(a:abs)
+    if !a:show_hidden && name =~# '^\.'
+      continue
+    endif
+    let path = s:join(a:abs, name)
+    if isdirectory(path) && getftype(path) !=# 'link'
+      call add(dirs, name)
+    else
+      call add(files, {'name': a:rel . name, 'isdir': isdirectory(path)})
+    endif
+  endfor
+  for f in sort(files, function('s:cmp'))
+    if len(a:out) >= limit
+      let s:list_truncated = 1
+      return
+    endif
+    call add(a:out, f)
+  endfor
+  for d in sort(dirs, 'i')
+    let before = len(a:out)
+    call s:walk(s:join(a:abs, d), a:rel . d . '/', a:show_hidden, a:out)
+    if s:list_truncated
+      return
+    endif
+    if len(a:out) == before
+      if len(a:out) >= limit
+        let s:list_truncated = 1
+        return
+      endif
+      call add(a:out, {'name': a:rel . d, 'isdir': 1})
+    endif
+  endfor
+endfunction
+
+" Switch the current warp buffer between the normal and the flat view,
+" keeping the cursor on the same entry.
+function! warp#toggle_recursive() abort
+  if &filetype !=# 'warp'
+    return
+  endif
+  if &modified
+    call s:error('buffer has unsaved changes; :w or :e! before switching views')
+    return
+  endif
+  let dir = b:warp_dir
+  let name = substitute(s:name_on_line(getline('.')), '/\+$', '', '')
+  let recursive = !get(b:, 'warp_recursive', 0)
+  if !recursive
+    " Leaving the flat view: focus the top-level entry containing it.
+    let name = matchstr(name, '^[^/]*')
+  endif
+  call warp#open(dir, name, recursive)
 endfunction
 
 function! warp#toggle_hidden() abort
@@ -280,14 +385,14 @@ endfunction
 " A pasted entry becomes a move (not a copy) when its line was deleted in
 " the source directory's warp buffer - either still unsaved there, or
 " already recorded as a pending move by a save of that buffer.
+" Ids are unique per render, so the buffer whose snapshot holds the id is
+" the source buffer (normal or flat view alike).
 function! s:move_source(id, src) abort
-  let srcdir = s:parent(a:src)
   for bnr in range(1, bufnr('$'))
     if bnr == bufnr('%') || !bufloaded(bnr)
       continue
     endif
     if getbufvar(bnr, '&filetype') !=# 'warp'
-          \ || getbufvar(bnr, 'warp_dir', '') !=# srcdir
       continue
     endif
     if has_key(getbufvar(bnr, 'warp_pending_moves', {}), a:id)
@@ -384,7 +489,8 @@ function! s:retarget(old, new) abort
       continue
     endif
     for w in win_findbuf(bnr)
-      call win_execute(w, 'silent keepalt edit ' . fnameescape(s:bufname(newdir)))
+      call win_execute(w, 'silent keepalt edit ' . fnameescape(
+            \ s:bufname(newdir, getbufvar(bnr, 'warp_recursive', 0))))
     endfor
     if bufexists(bnr) && empty(win_findbuf(bnr))
       execute 'silent! bwipeout' bnr
@@ -404,6 +510,7 @@ function! warp#write() abort
   if dir ==# ''
     return
   endif
+  let recursive = get(b:, 'warp_recursive', 0)
 
   " ---- parse the buffer
   let parse_errs = []
@@ -423,8 +530,16 @@ function! warp#write() abort
     endif
     let isdir = rest =~# '/$'
     let name = substitute(rest, '/\+$', '', '')
-    if name ==# '' || name =~# '/' || name ==# '.' || name ==# '..'
-      call add(parse_errs, 'line ' . lnum . ': invalid name: ' . string(line))
+    if recursive
+      " Relative paths: no empty, '.' or '..' components, no leading '/'.
+      let bad = name ==# '' || name =~# '^/' || name =~# '//'
+            \ || name =~# '\%(^\|/\)\.\.\=\%(/\|$\)'
+    else
+      let bad = name ==# '' || name =~# '/' || name ==# '.' || name ==# '..'
+    endif
+    if bad
+      call add(parse_errs, 'line ' . lnum . ': invalid name: ' . string(line)
+            \ . (!recursive && name =~# '/' ? ' (paths need the flat view, :Warp!)' : ''))
       continue
     endif
     if has_key(names_seen, name)
@@ -464,12 +579,16 @@ function! warp#write() abort
       call add(ops.creates, {'name': p.name, 'isdir': p.isdir})
     endif
   endfor
+  let snapshot = get(b:, 'warp_snapshot', {})
   for [id, plist] in items(groups)
     let entry = s:entries[id]
     let src = entry.path
-    let origname = fnamemodify(src, ':t')
-    let samedir = s:parent(src) ==# dir
-    if samedir
+    " An entry listed by this buffer's last render: edits are renames and
+    " duplicates.  Anything else was pasted in (from another buffer, or
+    " yanked before an earlier :w) and becomes a move or a copy.
+    let local = has_key(snapshot, id)
+    if local
+      let origname = snapshot[id]
       let keep = -1
       for i in range(len(plist))
         if plist[i].name ==# origname
@@ -506,7 +625,7 @@ function! warp#write() abort
       endfor
     endif
   endfor
-  for [id, name] in items(get(b:, 'warp_snapshot', {}))
+  for [id, name] in items(snapshot)
     if !has_key(groups, id)
       let entry = get(s:entries, id, {})
       if empty(entry) || !s:exists(entry.path)
@@ -565,6 +684,9 @@ function! warp#write() abort
   endif
 
   let errs = s:apply(ops, dir)
+  if recursive
+    call s:prune_emptied(ops, dir)
+  endif
   let pos = getpos('.')
   call s:render(dir)
   call setpos('.', pos)
@@ -634,6 +756,8 @@ function! s:apply(ops, dir) abort
   for op in a:ops.moves
     if s:exists(op.dst)
       call add(errs, 'exists, not overwriting: ' . op.dst)
+    elseif !s:mkparent(op.dst)
+      call add(errs, 'failed to create directory for ' . op.dst)
     elseif rename(op.src, op.dst) != 0
       call add(errs, 'failed to move ' . op.src . ' -> ' . op.dst)
     else
@@ -658,6 +782,8 @@ function! s:apply(ops, dir) abort
       call add(errs, 'exists, not overwriting: ' . op.dst)
     elseif !s:exists(src)
       call add(errs, 'copy source missing: ' . op.src)
+    elseif !s:mkparent(op.dst)
+      call add(errs, 'failed to create directory for ' . op.dst)
     else
       let e = s:copy(src, op.dst)
       if e !=# ''
@@ -670,6 +796,9 @@ function! s:apply(ops, dir) abort
     if s:exists(op.dst)
       call rename(tmp, op.src)
       call add(errs, 'exists, not overwriting: ' . op.dst)
+    elseif !s:mkparent(op.dst)
+      call rename(tmp, op.src)
+      call add(errs, 'failed to create directory for ' . op.dst)
     elseif rename(tmp, op.dst) != 0
       call rename(tmp, op.src)
       call add(errs, 'failed to rename ' . op.src . ' -> ' . op.dst)
@@ -683,6 +812,8 @@ function! s:apply(ops, dir) abort
     let path = s:join(a:dir, op.name)
     if s:exists(path)
       call add(errs, 'exists: ' . path)
+    elseif !s:mkparent(path)
+      call add(errs, 'failed to create directory for ' . path)
     elseif op.isdir
       try
         call mkdir(path)
@@ -695,6 +826,25 @@ function! s:apply(ops, dir) abort
   endfor
 
   return errs
+endfunction
+
+" Flat view only: directories left empty because everything in them was
+" moved, renamed or deleted away are removed (never the root itself, and
+" delete(, 'd') refuses anything still holding files, hidden ones included).
+function! s:prune_emptied(ops, root) abort
+  let cands = {}
+  for op in a:ops.moves + a:ops.renames
+    let cands[s:parent(op.src)] = 1
+  endfor
+  for op in a:ops.deletes
+    let cands[s:parent(op.path)] = 1
+  endfor
+  for d in sort(keys(cands), {a, b -> len(b) - len(a)})
+    while s:relpath(a:root, d) !=# '' && isdirectory(d)
+          \ && empty(s:names(d)) && delete(d, 'd') == 0
+      let d = s:parent(d)
+    endwhile
+  endfor
 endfunction
 
 function! s:copy(src, dst) abort
